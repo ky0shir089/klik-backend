@@ -1,0 +1,125 @@
+name: CI/CD BE Dev Sistem Keuangan
+
+on:
+  workflow_dispatch:
+
+env:
+  REGISTRY: dcr.devlmu.com
+  REPOSITORY: siskeu-klik/be
+  IMAGE_TAG: dcr.devlmu.com/siskeu-klik/be:dev
+
+jobs:
+  build-push:
+    name: Build & Push Docker Image
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up QEMU (optional)
+        uses: docker/setup-qemu-action@v2
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to image registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ secrets.IMG_USER }}
+          password: ${{ secrets.IMG_PASS }}
+
+      - name: Build Docker image
+        run: |
+          docker build \
+            --no-cache \
+            -t "${{ env.IMAGE_TAG }}" \
+            .
+
+      - name: Push Docker image (dev)
+        run: |
+          docker push "${{ env.IMAGE_TAG }}"
+
+  deploy:
+    name: Deploy to Remote Server
+    runs-on: ubuntu-latest
+    needs: build-push
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      
+      - name: Prepare app dir & check docker-compose.dev.yml on server
+        id: check-compose
+        continue-on-error: true
+        uses: appleboy/ssh-action@v1.0.0
+        with:
+          host: ${{ secrets.IP_SERVER_DEV }}
+          username: ${{ secrets.SSH_USER_DEV }}
+          key: ${{ secrets.SSH_KEY_DEV }}
+          port: ${{ secrets.SSH_PORT_DEV }}
+          script: |
+            mkdir -p /mnt/volume_sgp1_dev/siskeu-be-dev
+            test -f /mnt/volume_sgp1_dev/siskeu-be-dev/docker-compose.dev.yml
+
+      - name: Copy docker-compose.dev.yml to server (if missing)
+        if: steps.check-compose.outcome == 'failure'
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.IP_SERVER_DEV }}
+          username: ${{ secrets.SSH_USER_DEV }}
+          key: ${{ secrets.SSH_KEY_DEV }}
+          port: ${{ secrets.SSH_PORT_DEV }}
+          source: "docker-compose.dev.yml"
+          target: "/mnt/volume_sgp1_dev/siskeu-be-dev/"
+
+      - name: Deploy with SSH
+        uses: appleboy/ssh-action@v1.0.0
+        with:
+          host: ${{ secrets.IP_SERVER_DEV }}
+          username: ${{ secrets.SSH_USER_DEV }}
+          key: ${{ secrets.SSH_KEY_DEV }}
+          port: ${{ secrets.SSH_PORT_DEV }}
+          timeout: 30m
+          script: |
+            set -euo pipefail
+            REGISTRY="${{ env.REGISTRY }}"
+            APP_DIR=/mnt/volume_sgp1_dev/siskeu-be-dev
+            ENV_FILE="$APP_DIR/.env"
+
+            export IMAGE="${{ env.IMAGE_TAG }}"
+
+            cd "$APP_DIR"
+            
+            if [ ! -f "$ENV_FILE" ]; then
+              echo "[ERROR] .env not found at $ENV_FILE"
+              exit 1
+            fi
+
+            if [ ! -f "docker-compose.dev.yml" ]; then
+              echo "[ERROR] docker-compose.dev.yml not found at $APP_DIR/docker-compose.dev.yml"
+              exit 1
+            fi
+
+            # ensure laravel storage structure exists on host
+            mkdir -p /mnt/volume_sgp1_dev/siskeu-be-dev/storage/{app,logs,framework}
+            mkdir -p /mnt/volume_sgp1_dev/siskeu-be-dev/storage/framework/{cache,sessions,views}
+            
+            # fix permission on host
+            chown -R www-data:www-data /mnt/volume_sgp1_dev/siskeu-be-dev/storage
+            chmod -R 775 /mnt/volume_sgp1_dev/siskeu-be-dev/storage
+
+            # login to registry
+            docker login "$REGISTRY" -u "${{ secrets.IMG_USER }}" -p "${{ secrets.IMG_PASS }}"
+
+            # pull latest dev image & recreate container via compose
+            docker compose -f docker-compose.dev.yml pull
+            docker compose -f docker-compose.dev.yml down --remove-orphans || true
+            docker compose -f docker-compose.dev.yml up -d --force-recreate
+
+            # clear laravel caches
+            docker compose -f docker-compose.dev.yml exec -T app php artisan optimize:clear || true
+            docker compose -f docker-compose.dev.yml exec -T -u root app chown -R www-data:www-data /app/public /app/storage
+
+            echo "Deployment finished using Docker Compose."
