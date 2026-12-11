@@ -7,8 +7,16 @@ use App\Http\Resources\DeleteResource;
 use App\Http\Resources\GetResource;
 use App\Http\Resources\StoreResource;
 use App\Http\Resources\UpdateResource;
+use App\Models\ByadDetail;
+use App\Models\ByadHeader;
+use App\Models\ByadPayment;
 use App\Models\GL;
+use App\Models\Payment;
 use App\Models\PaymentVoucher;
+use App\Models\RV;
+use App\Models\Settlement;
+use App\Models\Spp;
+use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -39,6 +47,16 @@ class PaymentVoucherController extends Controller
                 'bank_account.bank',
             ])
             ->where("status", "PAID")
+            ->when($request->search, function ($query, $search) {
+                $query->whereAny([
+                    "pv_no",
+                    "description",
+                    "pv_amount",
+                ], "ilike", "%$search%")
+                    ->orWhereRelation("supplier", function ($query) use ($search) {
+                        $query->where("name", "ilike", "%$search%");
+                    });
+            })
             ->orderBy("id", "desc")
             ->paginate($request->size);
 
@@ -60,84 +78,202 @@ class PaymentVoucherController extends Controller
         DB::beginTransaction();
 
         try {
-            $year = date("y");
-            $pv_no = 'PV' . $year . Str::padLeft(PaymentVoucher::count() + 1, 5, '0');
-            $total_amount = 0;
-            $trx_coa_id = 0;
-            $bank_coa_id = 0;
+            $year = Carbon::parse($request->paid_date)->format('y');
+            $prefix = 'PV' . $year;
+
+            $lastPv = PaymentVoucher::select("pv_no")
+                ->whereNotNull("pv_no")
+                ->where('pv_no', 'ilike', "$prefix%")
+                ->latest('pv_no')
+                ->first();
+
+            $countPv = $lastPv ? (int) Str::after($lastPv->pv_no, $prefix) + 1 : 1;
+            $pvNo = $prefix . Str::padLeft($countPv, 5, '0');
+
+            $trxs = [];
+            $authId = auth()->id();
+            $ledger = [];
 
             foreach ($request->pvs as $payment) {
                 $pv = PaymentVoucher::find($payment);
-                $pv_amount = $pv->pv_amount;
 
+                $trxs[] = $pv->trx_dtl_id;
+
+                $pv->pv_no = $pvNo;
+                $pv->description = $request->description;
+                $pv->payment_method = $request->payment_method;
+                $pv->bank_account_id = $request->bank_account_id;
+                $pv->status = "PAID";
+                $pv->paid_date = $request->paid_date;
+                $pv->updated_by = $authId;
+                $pv->save();
+
+                $gl = [
+                    "gl_no" => $pvNo,
+                    "date" => $request->paid_date,
+                    "type" => 'OUT',
+                    "created_by" => $authId,
+                    "created_at" => now(),
+                    "updated_at" => null,
+                ];
 
                 if ($pv->trx_dtl_id == 2) {
-                    $rvs = $pv->processable->rvs;
+                    $debit = [
+                        ...$gl,
+                        "description" => $request->description,
+                        "coa_id" => $pv->trx_dtl->coa_id,
+                        "debit" => $pv->pv_amount,
+                        "credit" => 0,
+                    ];
 
-                    foreach ($rvs as $rv) {
-                        if ($pv_amount > 0) {
-                            $ending_balance = $rv->rv->ending_balance;
-                            $starting_balance = $rv->rv->starting_balance;
+                    $credit = [
+                        ...$gl,
+                        "description" => $request->description,
+                        "coa_id" => $pv->payment_method == "BANK" ? $pv->bank_account->coa_id : 149,
+                        "debit" => 0,
+                        "credit" => $pv->pv_amount,
+                    ];
 
-                            $used_balance = $ending_balance >= $pv_amount ? $pv_amount : $starting_balance;
-                            $ending_balance = $ending_balance - $used_balance;
+                    $ledger[] = $debit;
+                    $ledger[] = $credit;
 
-                            $pv_amount = $pv_amount - $used_balance;
+                    $sppNo = $pv->processable->invoice_no;
+                    $spp = Payment::select("id", "spp_no")
+                        ->with("spps")
+                        ->where("spp_no", $sppNo)
+                        ->first();
+                    $sppIds = $spp->spps->pluck("spp_id");
 
-                            $rv->rv()->update([
-                                "used_balance" => $used_balance,
-                                "ending_balance" => $ending_balance,
-                                "status" => $ending_balance == 0 ? "CLOSED" : "NEW",
-                                "customer_id" => $ending_balance == 0 ? $rv->rv->customer_id : NULL,
-                                "updated_by" => auth()->id(),
-                            ]);
+                    Spp::whereIn("id", $sppIds)->update([
+                        "status" => "PAID",
+                        "updated_at" => null
+                    ]);
+
+                    $spp->update([
+                        "status" => "PAID",
+                    ]);
+                } else {
+                    foreach ($pv->processable->details as $detail) {
+                        $pphAmount = 0;
+                        $ppnAmount = 0;
+
+                        if (isset($detail->pph_id)) {
+                            $pphAmount = round($detail->item_amount * ($detail->pph->rate / 100));
+
+                            $credit2 = [
+                                ...$gl,
+                                "description" => $detail->description,
+                                "coa_id" => $detail->pph->coa_id,
+                                "debit" => 0,
+                                "credit" => $pphAmount,
+                            ];
                         }
+
+                        if ($detail->ppn_rate > 0) {
+                            $ppnAmount = round($detail->item_amount * ($detail->ppn_rate / 100));
+
+                            $debit2 = [
+                                ...$gl,
+                                "description" => $detail->description,
+                                "coa_id" => 151,
+                                "debit" => $ppnAmount,
+                                "credit" => 0,
+                            ];
+                        }
+
+                        $debit = [
+                            ...$gl,
+                            "description" => $detail->description,
+                            "coa_id" => $detail->inv_coa_id,
+                            "debit" => $detail->item_amount,
+                            "credit" => 0,
+                        ];
+
+                        $credit = [
+                            ...$gl,
+                            "description" => $detail->description,
+                            "coa_id" => $pv->payment_method == "BANK" ? $pv->bank_account->coa_id : 149,
+                            "debit" => 0,
+                            "credit" => $detail->total_amount,
+                        ];
+
+                        $ledger[] = $debit;
+                        if ($ppnAmount > 0) {
+                            $ledger[] = $debit2;
+                        }
+                        $ledger[] = $credit;
+                        if ($pphAmount > 0) {
+                            $ledger[] = $credit2;
+                        }
+
+                        if ($detail->rv_id) {
+                            $rv = RV::find($detail->rv_id);
+                            $rv->used_balance = $rv->used_balance + $detail->total_amount;
+                            $rv->ending_balance = $rv->ending_balance - $detail->total_amount;
+                            $rv->status = $rv->ending_balance == 0 ? "CLOSED" : "NEW";
+                            $rv->save();
+                        }
+                    }
+
+                    if ($pv->trx_dtl_id == 3) {
+                        $byadPayment = ByadPayment::where("invoice_id", $pv->processable_id)->first();
+                        if ($byadPayment) {
+                            $byadPayment->status = "PAID";
+                            $byadPayment->updated_by = $authId;
+                            $byadPayment->save();
+
+                            $byad_id = $byadPayment->details->pluck("byad_id");
+
+                            ByadHeader::whereIn("id", $byad_id)->update([
+                                "status" => "PAID",
+                                "updated_by" => $authId,
+                            ]);
+
+                            $byadDetail = ByadDetail::whereIn("byad_id", $byad_id)->get();
+                            foreach ($byadDetail as $detail) {
+                                $detail->unit()->update([
+                                    "byad_status" => "PAID",
+                                    "updated_by" => $authId,
+                                ]);
+                            }
+                        }
+                    }
+
+                    $isPrepayment = collect($pv->processable->details)->hasSole(fn($item) => $item["inv_coa_id"] == 21);
+                    if ($isPrepayment) {
+                        $pv->processable->settlement()->insert([
+                            "prepayment_pv_id" => $pv->id,
+                            "prepayment_amount" => $pv->pv_amount,
+                            "balance" => $pv->pv_amount,
+                            "created_by" => $authId,
+                            "created_at" => now(),
+                            "updated_at" => null
+                        ]);
+                    }
+
+                    $isByhmd = collect($pv->processable->details)->hasSole(fn($item) => $item["inv_coa_id"] == 55);
+                    if ($isByhmd) {
+                        $settlement = Settlement::where('byhmd_invoice_id', $pv->processable_id)->first();
+                        $settlement->balance = 0;
+                        $settlement->status = "CLOSED";
+                        $settlement->save();
                     }
                 }
 
-                $pv->pv_no = $pv_no;
-                $pv->description = $request->description;
-                $pv->bank_account_id = $request->bank_account_id;
-                $pv->rv_balance = $pv->rv_balance == 0 ? 0 : $pv->rv_amount - $pv->pv_amount;
-                $pv->status = "PAID";
-                $pv->paid_date = now();
-                $pv->updated_by = auth()->id();
-                $pv->save();
-
-                $total_amount += $pv->pv_amount;
-                $trx_coa_id = $pv->trx_dtl->trx->id;
-                $bank_coa_id = $pv->bank_account->coa_id;
-
                 $pv->processable()->update([
                     "status" => "PAID",
-                    "updated_by" => auth()->id(),
+                    "updated_by" => $authId,
                 ]);
             }
 
-            $gl = [
-                "gl_no" => $pv_no,
-                "date" => now(),
-                "type" => 'OUT',
-                "description" => $request->description,
-                "created_by" => auth()->id(),
-                "updated_at" => null,
-            ];
+            if (collect($trxs)->unique()->count() > 1) {
+                return response()->json([
+                    "success" => false,
+                    "message" => "Transaction must be the same",
+                ], 400);
+            }
 
-            $debit = [
-                ...$gl,
-                "coa_id" => $trx_coa_id,
-                "debit" => $total_amount,
-                "credit" => 0,
-            ];
-
-            $credit = [
-                ...$gl,
-                "coa_id" => $bank_coa_id,
-                "debit" => 0,
-                "credit" => $total_amount,
-            ];
-
-            GL::insert([$debit, $credit]);
+            GL::insert($ledger);
 
             DB::commit();
 

@@ -27,7 +27,10 @@ class SupplierController extends Controller
         $query = Supplier::query()
             ->with(["account", "account.bank"])
             ->when($request->search, function ($query, $search) {
-                $query->where("name", "ilike", "%$search%");
+                $query->whereAny([
+                    "name",
+                    "id",
+                ], "ilike", "%$search%");
             })
             ->orderBy("name", "asc")
             ->paginate($request->size);
@@ -48,6 +51,7 @@ class SupplierController extends Controller
         }
 
         $sql = Supplier::create($request->validated() + [
+            'is_active' => true,
             'created_by' => auth()->id(),
             'updated_at' => null,
         ]);
@@ -75,7 +79,7 @@ class SupplierController extends Controller
             ], 403);
         }
 
-        return new GetResource($supplier->load("account"));
+        return new GetResource($supplier->load(["account", "account.bank"]));
     }
 
     /**

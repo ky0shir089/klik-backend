@@ -23,11 +23,7 @@ class PaymentRequest extends FormRequest
     {
         return [
             'payment_date' => ['required', 'date'],
-            'branch_id' => ['required', 'integer'],
-            'branch_name' => ['required', 'string'],
-            'customer_id' => ['required', 'integer', 'exists:customers,klik_bidder_id'],
-            'units' => ['required', 'array', 'min:1'],
-            'rvs' => ['required', 'array', 'min:1'],
+            'spps' => ['required', 'array', 'min:1'],
             'created_by' => ['integer', 'exists:users,id'],
             'updated_by' => ['nullable', 'integer', 'exists:users,id'],
         ];

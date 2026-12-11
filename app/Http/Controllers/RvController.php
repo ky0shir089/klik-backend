@@ -2,17 +2,16 @@
 
 namespace App\Http\Controllers;
 
-use App\Http\Requests\CustomerRequest;
 use App\Http\Requests\RvRequest;
 use App\Http\Resources\DeleteResource;
 use App\Http\Resources\GetResource;
 use App\Http\Resources\StoreResource;
 use App\Http\Resources\UpdateResource;
-use App\Models\Auction;
-use App\Models\Customer;
 use App\Models\GL;
+use App\Models\Invoice;
+use App\Models\InvoiceExternal;
 use App\Models\RV;
-use App\Models\Unit;
+use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -33,20 +32,25 @@ class RvController extends Controller
 
         $query = RV::query()
             ->with(["type_trx", "account", "account.bank"])
-            ->withSum([
-                "used_rv" => function ($query) {
-                    $query->where("status", "!=", "PAID");
-                }
-            ], "total_amount")
             ->when($request->search, function ($query, $search) {
                 $query->whereAny([
                     "rv_no",
                     "date",
                     "description",
                     "starting_balance",
+                    "journal_number"
                 ], "ilike", "%$search%");
             })
-            ->orderBy("id", "desc")
+            ->when($request->type_trx_id, function ($query, $type_trx_id) {
+                $query->where("type_trx_id", $type_trx_id);
+            })
+            ->when($request->method, function ($query, $method) {
+                $query->where("pay_method", $method);
+            })
+            ->when($request->bank_account_id, function ($query, $bank_account_id) {
+                $query->where("bank_account_id", $bank_account_id);
+            })
+            ->latest("id")
             ->paginate($request->size);
 
         return new GetResource($query);
@@ -67,15 +71,19 @@ class RvController extends Controller
         DB::beginTransaction();
 
         try {
-            $year = date('y');
-            $rv_no = 'RV' . $year . Str::padLeft(RV::count() + 1, 5, '0');
+            $year = Carbon::parse($request->date)->format('y');
+            $prefix = 'RV' . $year;
 
-            $sql = RV::create($request->validated() + [
-                'rv_no' => $rv_no,
-                'ending_balance' => $request->starting_balance,
-                'created_by' => auth()->id(),
-                'updated_at' => null,
-            ]);
+            $lastRv = RV::select("rv_no")
+                ->where('rv_no', 'ilike', "$prefix%")
+                ->latest('id')
+                ->latest('rv_no')
+                ->first();
+
+            $countRv = $lastRv ? (int) Str::after($lastRv->rv_no, $prefix) + 1 : 1;
+            $rv_no = $prefix . Str::padLeft($countRv, 5, '0');
+
+            $ledgers = [];
 
             $gl = [
                 "gl_no" => $rv_no,
@@ -83,24 +91,64 @@ class RvController extends Controller
                 "type" => 'IN',
                 "description" => $request->description,
                 "created_by" => auth()->id(),
-                "updated_at" => null,
+                "created_at" => now(),
             ];
 
-            $debit = [
+            $type = null;
+            $startingBalance = $request->starting_balance;
+            $pph23 = 0;
+
+            if ($request->invoice_id) {
+                $invoice = Invoice::find($request->invoice_id);
+                if ($invoice) {
+                    $isCashOpname = $invoice->details->hasSole(fn($item) => $item["inv_coa_id"] == 25);
+                    if ($isCashOpname) {
+                        $type = Invoice::class;
+                    }
+                }
+
+                $external = InvoiceExternal::find($request->invoice_id);
+                if ($external) {
+                    $pph23 = $external->pph23;
+                    $type = InvoiceExternal::class;
+                    $external->status = "CLOSE";
+                    $external->save();
+
+                    $startingBalance = $external->grand_total + $external->pph23;
+
+                    $ledgers[] = [
+                        ...$gl,
+                        "coa_id" => 18,
+                        "debit" => $pph23,
+                        "credit" => 0,
+                    ];
+                }
+            }
+
+            $sql = RV::create($request->validated() + [
+                'rv_no' => $rv_no,
+                'ending_balance' => $request->starting_balance,
+                'invoiceable_type' => $type,
+                'invoiceable_id' => $request->invoice_id,
+                'created_by' => auth()->id(),
+                'updated_at' => null,
+            ]);
+
+            $ledgers[] = [
                 ...$gl,
-                "coa_id" => $sql->account->coa->id,
-                "debit" => $request->starting_balance,
+                "coa_id" => $request->pay_method == "BANK" ? $sql->account->coa->id : 149,
+                "debit" => $startingBalance - $pph23,
                 "credit" => 0,
             ];
 
-            $credit = [
+            $ledgers[] = [
                 ...$gl,
                 "coa_id" => $request->coa_id,
                 "debit" => 0,
-                "credit" => $request->starting_balance,
+                "credit" => $startingBalance,
             ];
 
-            GL::insert([$debit, $credit]);
+            GL::insert($ledgers);
 
             DB::commit();
 
@@ -112,7 +160,7 @@ class RvController extends Controller
 
             return response()->json([
                 "success" => false,
-                "message" => $th->getMessage(),
+                "message" => "Internal Server Error",
             ], 500);
         }
     }
@@ -129,13 +177,19 @@ class RvController extends Controller
             ], 403);
         }
 
-        return new GetResource($rv->load(["type_trx", "account", "account.bank", "account.coa"]));
+        return new GetResource($rv->load([
+            "type_trx",
+            "account",
+            "account.bank",
+            "account.coa",
+            "customer"
+        ]));
     }
 
     /**
      * Update the specified resource in storage.
      */
-    public function update(CustomerRequest $request, RV $rv)
+    public function update(Request $request, RV $rv)
     {
         if (!auth()->user()->tokenCan("list-rv:edit")) {
             return response()->json([
@@ -144,74 +198,12 @@ class RvController extends Controller
             ], 403);
         }
 
-        DB::beginTransaction();
+        $rv->update([
+            'customer_id' => null,
+            'updated_by' => auth()->id(),
+        ]);
 
-        try {
-            $sql = Customer::firstOrCreate(
-                ['ktp' => $request->ktp],
-                $request->safe()->only(["klik_bidder_id", "ktp", "name"]) + [
-                    'va_number' => $request->ktp,
-                    'created_by' => auth()->id(),
-                    'updated_at' => null,
-                ]
-            );
-
-            if ($rv->status != "NEW") {
-                return response()->json([
-                    "success" => false,
-                    "message" => "RV already used",
-                ], 400);
-            }
-
-            $rv->update([
-                'customer_id' => $sql->klik_bidder_id,
-                'updated_by' => auth()->id(),
-            ]);
-
-            foreach ($request->lelang as $lelang) {
-                $auction = new Auction;
-                $auction->customer_id = $sql->klik_bidder_id;
-                $auction->klik_auction_id  = $lelang['id_lelang'];
-                $auction->auction_name = $lelang['nama_lelang'];
-                $auction->auction_date = $lelang['tgl_lelang'];
-                $auction->branch_id = $request->branch_id;
-                $auction->branch_name = $request->branch_name;
-                $auction->created_by = auth()->id();
-                $auction->save();
-
-                $data_unit = [];
-
-                foreach ($lelang['unit'] as $unit) {
-                    $data_unit[] = [
-                        'auction_id' => $auction->id,
-                        'lot_number' => $lelang['no_lot'],
-                        'police_number' => $unit['nopol'],
-                        'chassis_number' => $unit['noka'],
-                        'engine_number' => $unit['nosin'],
-                        'price' => $unit['harga'],
-                        'admin_fee' => 150000,
-                        'final_price' => $unit['harga'] + 150000,
-                        'created_by' => auth()->id(),
-                        'created_at' => now(),
-                    ];
-                }
-
-                Unit::insert($data_unit);
-            }
-
-            DB::commit();
-
-            return new UpdateResource($rv);
-        } catch (\Throwable $th) {
-            info($th->getMessage());
-
-            DB::rollBack();
-
-            return response()->json([
-                "success" => false,
-                "message" => $th->getMessage(),
-            ], 500);
-        }
+        return new UpdateResource($rv);
     }
 
     /**

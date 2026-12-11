@@ -7,12 +7,14 @@ use App\Http\Resources\DeleteResource;
 use App\Http\Resources\GetResource;
 use App\Http\Resources\StoreResource;
 use App\Http\Resources\UpdateResource;
+use App\Models\Invoice;
 use App\Models\Payment;
-use App\Models\RV;
-use App\Models\Unit;
+use App\Models\Spp;
+use App\Services\WorkflowService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Spatie\LaravelPdf\Facades\Pdf;
+use Illuminate\Support\Str;
 
 class PaymentController extends Controller
 {
@@ -21,7 +23,7 @@ class PaymentController extends Controller
      */
     public function index(Request $request)
     {
-        if (!auth()->user()->tokenCan("repayment:browse")) {
+        if (!auth()->user()->tokenCan("memo-payment:browse")) {
             return response()->json([
                 "success" => false,
                 "message" => "Unauthorized",
@@ -29,9 +31,9 @@ class PaymentController extends Controller
         }
 
         $query = Payment::query()
-            ->with(["units", "rvs", "customer"])
             ->when($request->search, function ($query, $search) {
-                $query->where("name", "ilike", "%$search%");
+                $query->where("total_unit", "ilike", "%{$search}%")
+                    ->orWhere("total_amount", "ilike", "%{$search}%");
             })
             ->orderBy("id", "desc")
             ->paginate($request->size);
@@ -42,76 +44,91 @@ class PaymentController extends Controller
     /**
      * Store a newly created resource in storage.
      */
-    public function store(PaymentRequest $request)
+    public function store(Request $request)
     {
-        if (!auth()->user()->tokenCan("repayment:add")) {
+        if (!auth()->user()->tokenCan("memo-payment:add")) {
             return response()->json([
                 "success" => false,
                 "message" => "Unauthorized",
             ], 403);
         }
 
+        $month = now()->format('m');
+        $year = now()->format('y');
+        $prefix = 'KLIK/OPR/MP/' .  $month  . '/' . $year . '/';
+
+        $lastSpp = Payment::select("spp_no")
+            ->where('spp_no', 'ilike', "$prefix%")
+            ->latest('id')
+            ->latest('spp_no')
+            ->first();
+
+        $countSpp = $lastSpp ? (int) Str::after($lastSpp->spp_no, $prefix) + 1 : 1;
+        $sppNo = $prefix . $countSpp;
+
         DB::beginTransaction();
 
         try {
-            $rvs = [];
-            foreach ($request->rvs as $rv) {
-                $rvData = RV::find($rv);
-                if ($rv) {
-                    $rvs[] = [
-                        "rv_id" => $rv,
-                        "rv_amount" => $rvData->ending_balance,
-                        "created_by" => auth()->id(),
-                    ];
-                }
-            }
-            $total_rv = collect($rvs)->sum("rv_amount");
+            $authId = auth()->id();
 
-            $units = [];
-            $totalAmount = 0;
-            foreach ($request->units as $unit) {
-                $unitData = Unit::find($unit);
-                $totalAmount += $unitData->final_price;
-                $units[] = [
-                    "unit_id" => $unit,
-                    "created_by" => auth()->id(),
-                ];
-            }
+            $spps = Spp::whereIn("id", $request->spps)->get();
+            $totalunit = $spps->sum("total_unit");
+            $totalAmount = $spps->sum("total_amount");
 
-            if ($total_rv < $totalAmount) {
-                return response()->json([
-                    "success" => false,
-                    "message" => "RV amount is less than unit amount",
-                ]);
-            }
-
-            $sql = Payment::create($request->safe()->except(["units", "rvs"]) + [
-                'total_unit' => count($units),
+            $sql = Payment::create([
+                'payment_date' => now(),
+                'spp_no' => $sppNo,
+                'total_unit' => $totalunit,
                 'total_amount' => $totalAmount,
                 'status' => "NEW",
-                'created_by' => auth()->id(),
+                'created_by' => $authId,
                 'updated_at' => null,
             ]);
 
-            $sql->units()->createMany($units);
-            $sql->rvs()->createMany($rvs);
+            foreach ($spps as $spp) {
+                $customers[] = [
+                    "spp_id" => $spp->id,
+                    "created_by" => $authId
+                ];
 
-            Unit::whereIn("id", $request->units)->update([
-                'payment_status' => 'REQUEST',
-            ]);
-            RV::whereIn("id", $request->rvs)->update([
-                'status' => 'USED',
-            ]);
+                Spp::find($spp->id)->update([
+                    'payment_id' => $sql->id,
+                    'status' => 'REQUEST',
+                ]);
+            }
 
-            $sql->pv()->create([
-                "supplier_id" => 1,
-                "supplier_account_id" => 1,
-                "pv_amount" => $totalAmount,
-                "rv_amount" => $total_rv,
-                "status" => "REQUEST",
-                "trx_dtl_id" => 2,
-                "created_by" => auth()->id(),
+            $sql->spps()->createMany($customers);
+
+            $invoice = Invoice::create([
+                'date' => now(),
+                'invoice_no' => $sppNo,
+                'trx_id' => 2,
+                'supplier_id' => 1,
+                'payment_method' => 'BANK',
+                'supplier_account_id' => 1,
+                'description' => 'PELUNASAN FIF',
+                'total_amount' => $totalAmount,
+                'status' => 'REQUEST',
+                'created_by' => $authId,
+                'updated_at' => null,
             ]);
+            $invoice->details()->create([
+                'invoice_id' => $invoice->id,
+                'inv_coa_id' => 58,
+                'description' => "PELUNASAN FIF",
+                'item_amount' => $totalAmount,
+                'pph_id' => null,
+                'pph_amount' => 0,
+                'ppn_rate' => 0,
+                'ppn_amount' => 0,
+                'rv_id' => null,
+                'total_amount' => $totalAmount,
+                'created_by' => $authId,
+                'created_at' => now(),
+                'updated_at' => null,
+            ]);
+            
+            (new WorkflowService($invoice));
 
             DB::commit();
 
@@ -133,7 +150,7 @@ class PaymentController extends Controller
      */
     public function show(Payment $payment)
     {
-        if (!auth()->user()->tokenCan("repayment:read")) {
+        if (!auth()->user()->tokenCan("memo-payment:read")) {
             return response()->json([
                 "success" => false,
                 "message" => "Unauthorized",
@@ -141,13 +158,37 @@ class PaymentController extends Controller
         }
 
         return new GetResource($payment->load([
-            "units",
-            "units.unit",
-            "units.unit.auction",
-            "rvs",
-            "rvs.rv:id,rv_no,date,description",
-            "customer"
+            "spps",
+            "spps.spp",
+            "spps.spp.customer",
+            "spps.spp.details",
+            "spps.spp.details.unit",
+            "spps.spp.details.unit.auction",
         ]));
+    }
+
+    public function showInbox(Request $request)
+    {
+        if (!auth()->user()->tokenCan("memo-payment:read")) {
+            return response()->json([
+                "success" => false,
+                "message" => "Unauthorized",
+            ], 403);
+        }
+
+        $query = Payment::query()
+            ->with([
+                "spps",
+                "spps.spp",
+                "spps.spp.customer",
+                "spps.spp.details",
+                "spps.spp.details.unit",
+                "spps.spp.details.unit.auction",
+            ])
+            ->where("spp_no", $request->invoice_no)
+            ->first();
+
+        return new GetResource($query);
     }
 
     /**
@@ -155,7 +196,7 @@ class PaymentController extends Controller
      */
     public function update(PaymentRequest $request, Payment $payment)
     {
-        if (!auth()->user()->tokenCan("repayment:edit")) {
+        if (!auth()->user()->tokenCan("memo-payment:edit")) {
             return response()->json([
                 "success" => false,
                 "message" => "Unauthorized",
@@ -174,7 +215,7 @@ class PaymentController extends Controller
      */
     public function destroy(Payment $payment)
     {
-        if (!auth()->user()->tokenCan("repayment:delete")) {
+        if (!auth()->user()->tokenCan("memo-payment:delete")) {
             return response()->json([
                 "success" => false,
                 "message" => "Unauthorized",
@@ -189,7 +230,6 @@ class PaymentController extends Controller
     public function pdf(Payment $payment)
     {
         $customer = $payment->customer;
-        info($customer);
         $html = "<h1>{$customer->name}</h1>";
         return Pdf::html($html)->save(storage_path("app/public/memo/invoce.pdf"));
     }

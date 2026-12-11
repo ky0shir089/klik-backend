@@ -25,7 +25,10 @@ class BankAccountController extends Controller
         }
 
         $query = BankAccount::query()
-            ->with(["bank", "coa"])
+            ->with([
+                "bank:id,name",
+                "coa:id,code"
+            ])
             ->when($request->search, function ($query, $search) {
                 $query->where("name", "ilike", "%$search%");
             })
