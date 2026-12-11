@@ -16,6 +16,7 @@
 /public/build
 /public/hot
 /public/storage
+/file-sistem-keuangan
 /storage/*.key
 /storage/pail
 /vendor
