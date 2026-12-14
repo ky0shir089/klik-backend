@@ -14,7 +14,7 @@ return new class extends Migration
         Schema::create('invoices', function (Blueprint $table) {
             $table->id();
             $table->date("date");
-            $table->string("invoice_no");
+            $table->string("invoice_no")->unique();
             $table->foreignId("trx_id")->constrained("type_trxes")->cascadeOnDelete();
             $table->foreignId("supplier_id")->constrained("suppliers")->cascadeOnDelete();
             $table->string("payment_method")->default("BANK");
@@ -35,13 +35,13 @@ return new class extends Migration
             $table->foreignId("invoice_id")->constrained("invoices")->cascadeOnDelete();
             $table->foreignId("inv_coa_id")->constrained("chart_of_accounts")->cascadeOnDelete();
             $table->string("description");
-            $table->unsignedBigInteger("item_amount");
+            $table->decimal("item_amount", 15, 2);
             $table->foreignId("pph_id")->nullable()->constrained("pphs")->cascadeOnDelete();
-            $table->unsignedBigInteger("pph_amount");
+            $table->decimal("pph_amount", 15, 2);
             $table->unsignedInteger("ppn_rate");
             $table->unsignedInteger("ppn_amount");
             $table->foreignId("rv_id")->nullable()->constrained("receive_vouchers")->cascadeOnDelete();
-            $table->unsignedInteger("total_amount");
+            $table->decimal("total_amount", 15, 2);
             $table->foreignId("created_by")->constrained("users")->cascadeOnDelete();
             $table->foreignId("updated_by")->nullable()->constrained("users")->cascadeOnDelete();
             $table->timestamps();

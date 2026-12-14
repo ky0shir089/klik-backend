@@ -13,7 +13,7 @@ return new class extends Migration
     {
         Schema::create('receive_vouchers', function (Blueprint $table) {
             $table->id();
-            $table->string("rv_no");
+            $table->string("rv_no")->unique();
             $table->dateTime("date");
             $table->foreignId("type_trx_id")->constrained("type_trxes")->cascadeOnDelete();
             $table->string("description");

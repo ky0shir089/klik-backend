@@ -18,8 +18,8 @@ return new class extends Migration
             $table->string("type");
             $table->string("description");
             $table->foreignId("coa_id")->constrained("chart_of_accounts")->cascadeOnDelete();
-            $table->unsignedBigInteger("debit");
-            $table->unsignedBigInteger("credit");
+            $table->decimal("debit", 15, 2);
+            $table->decimal("credit", 15, 2);
             $table->foreignId("created_by")->constrained("users")->cascadeOnDelete();
             $table->foreignId("updated_by")->nullable()->constrained("users")->cascadeOnDelete();
             $table->timestamps();

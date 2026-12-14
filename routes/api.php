@@ -126,6 +126,7 @@ Route::middleware('auth:sanctum')
                         Route::get('va-auto', [CustomerController::class, 'vaAuto']);
                         Route::resource('auction-customer', AuctionCustomerController::class);
                         Route::resource('payment', PaymentController::class);
+                        Route::get('spp-sync/{payment}', [PaymentController::class, 'sync']);
                         Route::post('spp-inbox', [PaymentController::class, 'showInbox']);
                         Route::post('upload-spp', UploadSppController::class);
                         Route::get('memo-payment/{payment}', MemoPaymentController::class);

@@ -10,6 +10,7 @@ use App\Http\Resources\UpdateResource;
 use App\Models\Invoice;
 use App\Models\Payment;
 use App\Models\Spp;
+use App\Services\SyncSppService;
 use App\Services\WorkflowService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -72,12 +73,14 @@ class PaymentController extends Controller
             $authId = auth()->id();
 
             $spps = Spp::whereIn("id", $request->spps)->get();
+            $totalSpp = $spps->count();
             $totalunit = $spps->sum("total_unit");
             $totalAmount = $spps->sum("total_amount");
 
             $sql = Payment::create([
                 'payment_date' => now(),
                 'spp_no' => $sppNo,
+                'total_spp' => $totalSpp,
                 'total_unit' => $totalunit,
                 'total_amount' => $totalAmount,
                 'status' => "NEW",
@@ -127,7 +130,7 @@ class PaymentController extends Controller
                 'created_at' => now(),
                 'updated_at' => null,
             ]);
-            
+
             (new WorkflowService($invoice));
 
             DB::commit();
@@ -232,5 +235,27 @@ class PaymentController extends Controller
         $customer = $payment->customer;
         $html = "<h1>{$customer->name}</h1>";
         return Pdf::html($html)->save(storage_path("app/public/memo/invoce.pdf"));
+    }
+
+    public function sync(Payment $payment)
+    {
+        if (!auth()->user()->tokenCan("memo-payment:edit")) {
+            return response()->json([
+                "success" => false,
+                "message" => "Unauthorized",
+            ], 403);
+        }
+
+        $sppIds = $payment->spps->pluck("spp_id");
+        $invoice = $payment->invoice;
+        $pvNo = $invoice->pv->pv_no ?? null;
+
+        $syncSppService = new SyncSppService();
+        $syncResponse = $syncSppService->paid($sppIds, $pvNo, $payment);
+
+        return response()->json([
+            "success" => $syncResponse->getStatusCode() < 400,
+            "message" => $syncResponse->getData()->message ?? 'Sync successful',
+        ], $syncResponse->getStatusCode());
     }
 }

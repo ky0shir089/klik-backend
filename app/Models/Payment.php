@@ -16,9 +16,11 @@ class Payment extends Model
     protected $fillable = [
         'payment_date',
         'spp_no',
+        'total_spp',
         'total_unit',
         'total_amount',
         'status',
+        'is_sync',
         'created_by',
         'updated_by',
         'updated_at'

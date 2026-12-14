@@ -11,11 +11,13 @@ use App\Models\ByadDetail;
 use App\Models\ByadHeader;
 use App\Models\ByadPayment;
 use App\Models\GL;
+use App\Models\Invoice;
 use App\Models\Payment;
 use App\Models\PaymentVoucher;
 use App\Models\RV;
 use App\Models\Settlement;
 use App\Models\Spp;
+use App\Services\SyncSppService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -74,6 +76,11 @@ class PaymentVoucherController extends Controller
                 "message" => "Unauthorized",
             ], 403);
         }
+
+        $success = false;
+        $message = "";
+        $sync = "";
+        $code = 400;
 
         DB::beginTransaction();
 
@@ -138,20 +145,28 @@ class PaymentVoucherController extends Controller
                     $ledger[] = $credit;
 
                     $sppNo = $pv->processable->invoice_no;
-                    $spp = Payment::select("id", "spp_no")
+                    $payment = Payment::select("id", "spp_no")
                         ->with("spps")
                         ->where("spp_no", $sppNo)
                         ->first();
-                    $sppIds = $spp->spps->pluck("spp_id");
+                    $sppIds = $payment->spps->pluck("spp_id");
 
                     Spp::whereIn("id", $sppIds)->update([
                         "status" => "PAID",
                         "updated_at" => null
                     ]);
 
-                    $spp->update([
+                    $payment->update([
                         "status" => "PAID",
+                        "updated_at" => now(),
                     ]);
+
+                    $syncSppService = new SyncSppService();
+                    $syncResponse = $syncSppService->paid($sppIds, $pvNo, $payment);
+
+                    if ($syncResponse->getStatusCode() >= 400) {
+                        $sync = $syncResponse->getData()->message;
+                    }
                 } else {
                     foreach ($pv->processable->details as $detail) {
                         $pphAmount = 0;
@@ -239,19 +254,21 @@ class PaymentVoucherController extends Controller
                         }
                     }
 
-                    $isPrepayment = collect($pv->processable->details)->hasSole(fn($item) => $item["inv_coa_id"] == 21);
+                    $invoiceDetails = $pv->processable->details;
+                    $isPrepayment = collect($invoiceDetails)->hasSole(fn($item) => $item["inv_coa_id"] == 21);
+                    $pvAmount = collect($invoiceDetails)->where("inv_coa_id", 21)->sum("total_amount");
                     if ($isPrepayment) {
                         $pv->processable->settlement()->insert([
                             "prepayment_pv_id" => $pv->id,
-                            "prepayment_amount" => $pv->pv_amount,
-                            "balance" => $pv->pv_amount,
+                            "prepayment_amount" => $pvAmount,
+                            "balance" => $pvAmount,
                             "created_by" => $authId,
                             "created_at" => now(),
                             "updated_at" => null
                         ]);
                     }
 
-                    $isByhmd = collect($pv->processable->details)->hasSole(fn($item) => $item["inv_coa_id"] == 55);
+                    $isByhmd = collect($invoiceDetails)->hasSole(fn($item) => $item["inv_coa_id"] == 55);
                     if ($isByhmd) {
                         $settlement = Settlement::where('byhmd_invoice_id', $pv->processable_id)->first();
                         $settlement->balance = 0;
@@ -266,6 +283,10 @@ class PaymentVoucherController extends Controller
                 ]);
             }
 
+            $success = true;
+            $message = "Payment Voucher has been paid";
+            $code = 200;
+
             if (collect($trxs)->unique()->count() > 1) {
                 return response()->json([
                     "success" => false,
@@ -277,7 +298,11 @@ class PaymentVoucherController extends Controller
 
             DB::commit();
 
-            return new StoreResource($gl);
+            return response()->json([
+                "success" => $success,
+                "message" => $message,
+                "sync" => $sync,
+            ], $code);
         } catch (\Throwable $th) {
             info($th->getMessage());
 

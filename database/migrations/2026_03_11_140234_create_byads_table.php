@@ -40,7 +40,7 @@ return new class extends Migration
             $table->foreignId("invoice_id")->constrained("invoices")->cascadeOnDelete();
             $table->date("date");
             $table->unsignedInteger("total_unit")->default(0);
-            $table->unsignedInteger("total_amount")->default(0);
+            $table->unsignedBigInteger("total_amount")->default(0);
             $table->unsignedInteger("byad_amount")->default(0);
             $table->string("status")->default("NEW");
             $table->foreignId("created_by")->constrained("users")->cascadeOnDelete();

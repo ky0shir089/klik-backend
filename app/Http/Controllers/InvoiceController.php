@@ -9,9 +9,11 @@ use App\Http\Resources\StoreResource;
 use App\Http\Resources\UpdateResource;
 use App\Models\Invoice;
 use App\Models\InvoiceDetail;
+use App\Models\Payment;
 use App\Models\Pph;
 use App\Models\RV;
 use App\Models\Settlement;
+use App\Models\Spp;
 use App\Services\LpjService;
 use App\Services\FileUploadService;
 use App\Services\FonnteService;
@@ -342,6 +344,13 @@ class InvoiceController extends Controller
 
             if ($request->status === 'REJECT') {
                 $invoice->update(['status' => 'REJECT']);
+                if ($invoice->trx_id == 2) {
+                    $payment = Payment::with('spps')->where("spp_no", $invoice->invoice_no)->first();
+                    $sppIds = $payment->spps->pluck('spp_id');
+                    Spp::whereIn("id", $sppIds)->update(["status" => "NEW"]);
+                    $payment->delete();
+                    $invoice->delete();
+                }
                 if ($invoice->payment_method === 'PREPAYMENT') {
                     Settlement::where("lpj_invoice_id", $invoice->id)
                         ->update([

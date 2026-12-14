@@ -15,6 +15,7 @@ class Spp extends Model
 
     protected $fillable = [
         'customer_id',
+        'klik_spp_id',
         'branch_name',
         'total_unit',
         'total_amount',

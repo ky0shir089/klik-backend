@@ -69,7 +69,7 @@ class InvoiceExternalController extends Controller
         DB::transaction(function () use ($request) {
             $authId = auth()->id();
 
-            $month = Carbon::parse($request->date)->format('m');
+            $month = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII'][(int) Carbon::parse($request->date)->format('n') - 1];
             $year = Carbon::parse($request->date)->format('Y');
             $prefix = 'INV/KLIK/' .  $year  . '/' . $month . '/';
 

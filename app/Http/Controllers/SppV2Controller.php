@@ -48,11 +48,11 @@ class SppV2Controller extends Controller
         //     'search' => $request->search,
         // ]);
 
-        if ($response->forbidden()) {
+        if ($response->failed()) {
             return response()->json([
                 "success" => false,
                 "message" => $response["api_message"],
-            ]);
+            ], 400);
         }
 
         $results["data"] = $response["data"];
@@ -96,11 +96,11 @@ class SppV2Controller extends Controller
         //     'Authorization' => 'Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhdXRob3JpemVkIjp0cnVlLCJjbGllbnRfaWQiOjE1NTA3LCJjbGllbnRfcGxhdGZvcm0iOiJtb2JpbGUiLCJjbGllbnRfcm9sZSI6InVzZXIiLCJjbGllbnRfdHlwZSI6InJlZ3VsZXIiLCJleHAiOjIwODYxNjE3NDN9.agXJOdVofDxZ8QP6ZG2AK__iVcUdBXF0GLZPZUnW_MM',
         // ])->get('https://api.devlmu.com/kliklelang/transaksi/api/transaksi/v5/spp/detail/' . $request->sppV2);
 
-        if ($response->forbidden()) {
+        if ($response->failed()) {
             return response()->json([
                 "success" => false,
                 "message" => $response["api_message"],
-            ]);
+            ], 400);
         }
 
         $results = $response["data"];
@@ -174,23 +174,23 @@ class SppV2Controller extends Controller
         //     'Authorization' => 'Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhdXRob3JpemVkIjp0cnVlLCJjbGllbnRfaWQiOjE1NTA3LCJjbGllbnRfcGxhdGZvcm0iOiJtb2JpbGUiLCJjbGllbnRfcm9sZSI6InVzZXIiLCJjbGllbnRfdHlwZSI6InJlZ3VsZXIiLCJleHAiOjIwODYxNjE3NDN9.agXJOdVofDxZ8QP6ZG2AK__iVcUdBXF0GLZPZUnW_MM',
         // ])->get('https://api.devlmu.com/kliklelang/transaksi/api/transaksi/v5/spp/detail/' . $request->spp_id);
 
-        if ($response->forbidden()) {
+        if ($response->failed()) {
             return response()->json([
                 "success" => false,
                 "message" => $response["api_message"],
-            ]);
+            ], 400);
         }
 
         $results = $response["data"];
 
-        if($results["id_mst_status_spp"] !== 1) {
+        if ($results["id_mst_status_spp"] !== 1) {
             return response()->json([
                 "success" => false,
                 "message" => "SPP already processed, cannot update status",
-            ]);
+            ], 400);
         }
 
-        DB::transaction(function () use ($request) {
+        DB::transaction(function () use ($request, $results) {
             //prod
             $response = Http::withHeaders([
                 'Authorization' => 'Bearer ' . config('services.klik')['token'],
@@ -209,11 +209,11 @@ class SppV2Controller extends Controller
             //     'alasan' => $request->alasan,
             // ]);
 
-            if ($response->forbidden()) {
+            if ($response->failed()) {
                 return response()->json([
                     "success" => false,
                     "message" => $response["api_message"],
-                ]);
+                ], 400);
             }
 
             if ($request->status !== "rejected") {
@@ -224,6 +224,7 @@ class SppV2Controller extends Controller
 
                 $spp = new Spp();
                 $spp->customer_id = $request->customer_id;
+                $spp->klik_spp_id = $results["id"];
                 $spp->branch_name = $request->branch_name;
                 $spp->total_unit = $totalUnit;
                 $spp->total_amount = $totalAmount;

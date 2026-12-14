@@ -182,7 +182,10 @@ class AuctionController extends Controller
                 ->select("id", "klik_unit_id")
                 ->whereIn("klik_unit_id", $unitIds)
                 ->get();
-            $unitCollection = $units;
+            $uniqueUnits = $units->reverse()->unique("klik_unit_id")->reverse()->values();
+
+            Customer::upsert($customers->all(), ["klik_bidder_id"]);
+            Auction::upsert($auctions->all(), ["customer_id", "klik_auction_id"]);
 
             if ($existingUnits->isNotEmpty()) {
                 $fixedUnitIds = SppDetail::query()
@@ -190,18 +193,22 @@ class AuctionController extends Controller
                         $query->whereIn("unit_id", $existingUnits->pluck("id"));
                     })
                     ->pluck("unit_id");
-                $fixedKlikUnitIds = $existingUnits
-                    ->whereIn("id", $fixedUnitIds)
-                    ->pluck("klik_unit_id");
 
-                $unitCollection = $unitCollection->whereNotIn("klik_unit_id", $fixedKlikUnitIds);
+                if ($fixedUnitIds->isNotEmpty()) {
+                    $fixedKlikUnitIds = $existingUnits
+                        ->whereIn("id", $fixedUnitIds)
+                        ->pluck("klik_unit_id");
+                    $fixedUnits = $uniqueUnits->whereIn("klik_unit_id", $fixedKlikUnitIds)->all();
+                    $otherUnits = $uniqueUnits->whereNotIn("klik_unit_id", $fixedKlikUnitIds)->all();
+
+                    Unit::upsert($fixedUnits, ["klik_unit_id"], ["pejabat_lelang"]);
+                    Unit::upsert($otherUnits, ["klik_unit_id"]);
+                } else {
+                    Unit::upsert($uniqueUnits->all(), ["klik_unit_id"]);
+                }
+            } else {
+                Unit::upsert($uniqueUnits->all(), ["klik_unit_id"]);
             }
-
-            $uniqueUnits = $unitCollection->reverse()->unique("klik_unit_id")->reverse()->values()->all();
-
-            Customer::upsert($customers->all(), ["klik_bidder_id"]);
-            Auction::upsert($auctions->all(), ["customer_id", "klik_auction_id"]);
-            Unit::upsert($uniqueUnits, ["klik_unit_id"]);
             Transaction::insert($transactions->all());
 
             DB::commit();
