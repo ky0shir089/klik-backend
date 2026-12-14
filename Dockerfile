@@ -55,7 +55,7 @@ WORKDIR /app
 COPY . .
 COPY --from=vendor /app/vendor ./vendor
 
-RUN echo "* * * * * cd /app && php artisan schedule:run >> /dev/null 2>&1" >> /etc/crontabs/root
+RUN echo "* * * * * cd /app && php artisan schedule:run 2>&1 | tee -a /var/log/laravel-cron.log >> /proc/1/fd/1" >> /etc/crontabs/root
 
 EXPOSE 8000
 ENTRYPOINT ["sh", "-c", "crond && php artisan optimize && php artisan octane:frankenphp --host=0.0.0.0 --port=8000"]
