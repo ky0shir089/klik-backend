@@ -10,6 +10,7 @@ use App\Models\Unit;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Str;
 
 class AuctionResult extends Command
 {
@@ -37,6 +38,7 @@ class AuctionResult extends Command
         ])->get('https://api.kliklelang.co.id/api/report/v3/hasil_lelang', [
             'date_start' => now()->subDay()->format("Y-m-d"),
             'date_end' => now()->subDay()->format("Y-m-d"),
+            'id_mst_pembayaran_status' => 2
         ]);
 
         $results = $response["data"] ?? [];
@@ -48,7 +50,6 @@ class AuctionResult extends Command
                 $auctions = collect();
                 $units = collect();
                 $transactions = collect();
-                $authId = auth()->id();
                 $now = now();
 
                 foreach ($chunk as $customer) {
@@ -59,7 +60,7 @@ class AuctionResult extends Command
                         'va_number' => $customer["nomor_va"],
                         'phone' => $customer["nomor_hp"] ?? null,
                         'address' => $customer["alamat_ktp"] ?? null,
-                        'created_by' => $authId,
+                        'created_by' => 1,
                         'updated_at' => $now
                     ]);
 
@@ -71,7 +72,7 @@ class AuctionResult extends Command
                             'auction_date' => $lelang['tgl_lelang'],
                             'branch_id' => $lelang['id_cabang'],
                             'branch_name' => $lelang['balai_lelang'],
-                            'created_by' => $authId,
+                            'created_by' => 1,
                             'updated_at' => $now
                         ]);
 
@@ -114,7 +115,7 @@ class AuctionResult extends Command
                                 'no_lot' => $lelang['no_lot'],
                                 'reference_id' => $referenceId,
                                 'paid_date' => $paidDate,
-                                'created_by' => $authId,
+                                'created_by' => 1,
                                 'updated_at' => $now
                             ]);
 
@@ -123,7 +124,7 @@ class AuctionResult extends Command
                                     'unit_id' => $unit['id_unit'],
                                     'date' => $transaction['tanggal_upload'],
                                     'receipt_link' => $transaction['url'],
-                                    'created_by' => $authId,
+                                    'created_by' => 1,
                                     'created_at' => $now,
                                     'updated_at' => $now
                                 ]);
