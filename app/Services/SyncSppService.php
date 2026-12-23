@@ -25,24 +25,24 @@ class SyncSppService
         }
 
         //prod
-        $response = Http::withHeaders([
-            'Authorization' => 'Bearer ' . config('services.klik')['token'],
-        ])->post('https://api.kliklelang.co.id/api/transaksi/v5/siskeu/sync-status-paid', [
-             'nomor_pembayaran' => $pvNo,
-            'paid_at' => now(),
-            'paid_by' => auth()->user()->name,
-            'spp_ids' => $klikSppIds,
-        ]);
-
-        //dev
         // $response = Http::withHeaders([
-        //     'Authorization' => 'Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhdXRob3JpemVkIjp0cnVlLCJjbGllbnRfaWQiOjE1NTA3LCJjbGllbnRfcGxhdGZvcm0iOiJtb2JpbGUiLCJjbGllbnRfcm9sZSI6InVzZXIiLCJjbGllbnRfdHlwZSI6InJlZ3VsZXIiLCJleHAiOjIwODYxNjE3NDN9.agXJOdVofDxZ8QP6ZG2AK__iVcUdBXF0GLZPZUnW_MM',
-        // ])->post('https://api.devlmu.com/kliklelang/transaksi/api/transaksi/v5/siskeu/sync-status-paid', [
-        //     'nomor_pembayaran' => $pvNo,
+        //     'Authorization' => 'Bearer ' . config('services.klik')['token'],
+        // ])->post('https://api.kliklelang.co.id/api/transaksi/v5/siskeu/sync-status-paid', [
+        //      'nomor_pembayaran' => $pvNo,
         //     'paid_at' => now(),
         //     'paid_by' => auth()->user()->name,
         //     'spp_ids' => $klikSppIds,
         // ]);
+
+        //dev
+        $response = Http::withHeaders([
+            'Authorization' => 'Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhdXRob3JpemVkIjp0cnVlLCJjbGllbnRfaWQiOjE1NTA3LCJjbGllbnRfcGxhdGZvcm0iOiJtb2JpbGUiLCJjbGllbnRfcm9sZSI6InVzZXIiLCJjbGllbnRfdHlwZSI6InJlZ3VsZXIiLCJleHAiOjIwODYxNjE3NDN9.agXJOdVofDxZ8QP6ZG2AK__iVcUdBXF0GLZPZUnW_MM',
+        ])->post('https://api.devlmu.com/kliklelang/transaksi/api/transaksi/v5/siskeu/sync-status-paid', [
+            'nomor_pembayaran' => $pvNo,
+            'paid_at' => now(),
+            'paid_by' => auth()->user()->name,
+            'spp_ids' => $klikSppIds,
+        ]);
 
         if ($response->failed()) {
             $payment->is_sync = false;
