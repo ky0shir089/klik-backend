@@ -344,6 +344,11 @@ class InvoiceController extends Controller
 
             if ($request->status === 'REJECT') {
                 $invoice->update(['status' => 'REJECT']);
+                if ($invoice->details()->whereNotNull('rv_id')->exists()) {
+                    $invoice->details()->whereNotNull('rv_id')->each(function ($detail) {
+                        RV::find($detail->rv_id)->update(['status' => 'NEW']);
+                    });
+                }
                 if ($invoice->trx_id == 2) {
                     $payment = Payment::with('spps')->where("spp_no", $invoice->invoice_no)->first();
                     $sppIds = $payment->spps->pluck('spp_id');
@@ -381,6 +386,11 @@ class InvoiceController extends Controller
 
             if ($request->status === 'REJECT') {
                 $invoice->update(['status' => 'REJECT']);
+                if ($invoice->details()->whereNotNull('rv_id')->exists()) {
+                    $invoice->details()->whereNotNull('rv_id')->each(function ($detail) {
+                        RV::find($detail->rv_id)->update(['status' => 'NEW']);
+                    });
+                }
                 if ($invoice->payment_method === 'PREPAYMENT') {
                     Settlement::where("lpj_invoice_id", $invoice->id)
                         ->update([
